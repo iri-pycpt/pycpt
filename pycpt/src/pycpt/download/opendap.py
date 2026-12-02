@@ -510,8 +510,10 @@ def has_zero_season(ds):
 
 
 # Catalog TODO move to its own file
-nmme_url = 'https://forecast.ccsr.columbia.edu/data/NMME'
-c3s_url = 'https://forecast.ccsr.columbia.edu/data/C3S'
+#SIGRID_PREFIX = 'http://localhost:8081'
+SIGRID_PREFIX = 'https://forecast.ccsr.columbia.edu/data'
+nmme_url = f'{SIGRID_PREFIX}/NMME'
+c3s_url = f'{SIGRID_PREFIX}/C3S'
 
 vars = [
     ('PRCP', 'pr'),
@@ -569,7 +571,7 @@ forecast_configs = split_forecast_configs | unified_forecast_configs | c3s_forec
 
 obs_configs: dict[str, _ObsVarConfig] = {
     'UCSB.PRCP': {
-        'url': 'https://forecast.ccsr.columbia.edu/data/obs/UCSB-CHC/CHIRPSv2/daily-improved/0p25/precipitation',
+        'url': f'{SIGRID_PREFIX}/obs/UCSB-CHC/CHIRPSv2/daily-improved/0p25/precipitation',
         'extensive_in_time': True,
     },
 }
