@@ -3,11 +3,11 @@ run against both the Ingrid and the opendap implementations. Ingrid is the
 reference for legacy behavior. See ../opendap_download_tests.md.
 """
 import pathlib
-from dataclasses import asdict
 
 import numpy as np
 import pytest
 import recording_proxy
+from requests import HTTPError
 
 from pycpt.download import BoundingBox, SeasonalForecastRequest, ingrid, opendap
 from pycpt.download.interface import SeasonalObsRequest, SeasonalObsSource
@@ -229,7 +229,10 @@ class TestTemporalSelectionSPEAR:
             'season_length': 1,
             'season_start_years': (1980, 1982),
         }
-        with pytest.raises(ValueError):
+        # Currently opendap and iridl raise different exceptions. TODO wrap
+        # exceptions to make them consistent; make recording-proxy forward
+        # the exact error status instead of always raising 500.
+        with pytest.raises((ValueError, HTTPError)):
             temporal_case(source, params, {})
 
 
