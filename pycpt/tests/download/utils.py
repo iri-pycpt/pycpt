@@ -12,6 +12,7 @@ from pycpt.download.interface import (
     SeasonalObsRequest,
     SeasonalObsSource,
 )
+from pycpt.download.opendap import OpendapDataset
 
 
 def encode_season(first_year: int, target_first_month: float, target_last_month: float) -> tuple[datetime.datetime, datetime.datetime, datetime.datetime]:
@@ -135,10 +136,15 @@ def force_http(source):
         return url
 
     source = copy.copy(source)
-    for attr in ('template', 'hindcast_template', 'forecast_template', 'url'):
+    for attr in ('template', 'hindcast_template', 'forecast_template'):
         url = getattr(source, attr, None)
         if url is not None:
             setattr(source, attr, to_http(url))
-    if hasattr(source, 'urls'):
-        source.urls = [to_http(url) for url in source.urls]
+    if hasattr(source, 'datasets'):
+        source.datasets = [
+            OpendapDataset(to_http(dataset.url), dataset.var)
+            for dataset in source.datasets
+        ]
+    if hasattr(source, 'dataset'):
+        source.dataset = OpendapDataset(to_http(source.dataset.url), source.dataset.var)
     return source

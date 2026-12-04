@@ -1,5 +1,6 @@
 import itertools
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
 import numpy as np
@@ -14,8 +15,13 @@ from .interface import (
 )
 
 
+@dataclass
+class OpendapDataset:
+    url: str
+    var: str
+
 class _ForecastVarConfig(TypedDict):
-    urls: list[str]
+    datasets: list[tuple[str, str]]  # url and var name
     # The seasonal value of a variable that's extensive in time (e.g.
     # accumulated precipitation in mm) is calculated from monthly values by
     # summation, whereas that of a variable that's intensive in time (e.g.
@@ -30,7 +36,8 @@ class _ForecastVarConfig(TypedDict):
 class OpendapSeasonalForecastSource(SeasonalForecastSource):
     def __init__(
             self,
-            name, config: _ForecastVarConfig,
+            name: str,
+            config: _ForecastVarConfig,
             pressure_level: float | None,
             opener: Callable[[str], xr.Dataset] = xr.open_dataset
     ):
@@ -39,13 +46,18 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
             config.get('superseded_by'),
             config.get('superseded_doc')
         )
-        self.urls = config['urls']
+        self.datasets = [OpendapDataset(*dataset) for dataset in config['datasets']]
         self.extensive_in_time = config['extensive_in_time']
         self.pressure_level = pressure_level
         self.opener = opener
 
     def download(self, request: SeasonalForecastRequest) -> xr.DataArray:
-        dss = [self.opener(url) for url in self.urls]
+        def make_url(dataset: OpendapDataset, request: SeasonalForecastRequest) -> str:
+            expr = f'mean({dataset.var},M)'
+            url = f'{dataset.url}:{expr}'
+            return url
+
+        dss = [self.opener(make_url(dataset, request)) for dataset in self.datasets]
 
         def subset_temporal(ds: xr.Dataset):
             S = ds['S']
@@ -96,10 +108,6 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
                 return ds.sel(P=pressure_level)
             return ds
         dss = [subset_pressure(ds, self.pressure_level) for ds in dss]
-
-        # Hindcasts and forecasts don't always have the same number of ensemble
-        # members, so don't concat until we've taken the ensemble mean.
-        dss = [ds.mean('M', keep_attrs=True) for ds in dss]
 
         ds = xr.concat(dss, dim='S')
 
@@ -174,10 +182,8 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
         return sigrid_to_pycpt_common(ds)
 
 
-# This is currently identical to _ForecastVarConfig, but that might be a
-# coincidence.
 class _ObsVarConfig(TypedDict):
-    url: str
+    dataset: OpendapDataset
     # The seasonal value of a variable that's extensive in time (e.g.
     # accumulated precipitation) is calculated from monthly values by
     # summation, whereas that of a variable that's intensive in time
@@ -201,13 +207,13 @@ class OpendapSeasonalObsSource(SeasonalObsSource):
             config.get('superseded_by'),
             config.get('superseded_doc')
         )
-        self.url = config['url']
+        self.dataset = config['dataset']
         self.extensive_in_time = config['extensive_in_time']
         self.pressure_level = pressure_level
         self.opener = opener
 
     def download(self, request: SeasonalObsRequest) -> xr.DataArray:
-        ds = self.opener(self.url)
+        ds = self.opener(self.dataset.url)
 
         # Temporal subsetting
         months = np.arange(
@@ -527,9 +533,9 @@ split_models = [
 ]
 split_forecast_configs: dict [str, _ForecastVarConfig] = {
     f'{pycpt_model}.{pycpt_var}': {
-        'urls': [
-            f'{nmme_url}/{ccsr_model}/hindcast/{ccsr_var}',
-            f'{nmme_url}/{ccsr_model}/forecast/{ccsr_var}',
+        'datasets': [
+            (f'{nmme_url}/{ccsr_model}/hindcast/{ccsr_var}', ccsr_var),
+            (f'{nmme_url}/{ccsr_model}/forecast/{ccsr_var}', ccsr_var),
         ],
         'extensive_in_time': False,
     }
@@ -543,8 +549,8 @@ unified_models = [
 ]
 unified_forecast_configs: dict[str, _ForecastVarConfig] = {
     f'{pycpt_model}.{pycpt_var}': {
-        'urls': [
-            f'{nmme_url}/{ccsr_model}/{ccsr_var}',
+        'datasets': [
+            (f'{nmme_url}/{ccsr_model}/{ccsr_var}', ccsr_var),
         ],
         'extensive_in_time': False,
     }
@@ -557,9 +563,9 @@ c3s_models = [
 ]
 c3s_forecast_configs: dict[str, _ForecastVarConfig] = {
     f'{pycpt_model}.{pycpt_var}': {
-        'urls': [
-            f'{c3s_url}/{ccsr_model}/hindcast/{ccsr_var}',
-            f'{c3s_url}/{ccsr_model}/forecast/{ccsr_var}',
+        'datasets': [
+            (f'{c3s_url}/{ccsr_model}/hindcast/{ccsr_var}', ccsr_var),
+            (f'{c3s_url}/{ccsr_model}/forecast/{ccsr_var}', ccsr_var),
         ],
         'extensive_in_time': False,
     }
@@ -571,7 +577,7 @@ forecast_configs = split_forecast_configs | unified_forecast_configs | c3s_forec
 
 obs_configs: dict[str, _ObsVarConfig] = {
     'UCSB.PRCP': {
-        'url': f'{SIGRID_PREFIX}/obs/UCSB-CHC/CHIRPSv2/daily-improved/0p25/precipitation',
+        'dataset': OpendapDataset(f'{SIGRID_PREFIX}/obs/UCSB-CHC/CHIRPSv2/daily-improved/0p25/precipitation', 'precipitation'),
         'extensive_in_time': True,
     },
 }

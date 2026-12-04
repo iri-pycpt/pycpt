@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -8,10 +10,10 @@ from pycpt.download.interface import (
     SeasonalObsRequest,
 )
 from pycpt.download.opendap import (
+    OpendapDataset,
     OpendapSeasonalForecastSource,
     OpendapSeasonalObsSource,
 )
-
 
 Y = np.array([10., 11.])
 X = np.array([0., 1., 2.])
@@ -19,25 +21,22 @@ X = np.array([0., 1., 2.])
 
 def make_forecast_ds(init_years, values, n_leads=4, x=X):
     """Synthetic forecast Dataset with January initializations in init_years.
-    values is broadcast to (S, L, M), and is the same at every grid point.
+    values is broadcast to (S, L), and is the same at every grid point.
     """
     S = np.array([f'{year}-01' for year in init_years], dtype='datetime64[M]')
     L = np.arange(n_leads)
     values = np.asarray(values, dtype=float)
-    n_members = values.shape[-1] if values.ndim > 0 else 1
-    M = np.arange(n_members)
     target_start = S[:, None] + L[None, :].astype('timedelta64[M]')
     target_bnds = np.stack([target_start, target_start + np.timedelta64(1, 'M')], axis=-1)
     data = np.broadcast_to(
-        np.broadcast_to(values, (len(S), len(L), len(M)))[..., None, None],
-        (len(S), len(L), len(M), len(Y), len(x)),
+        np.broadcast_to(values, (len(S), len(L)))[..., None, None],
+        (len(S), len(L), len(Y), len(x)),
     )
     return xr.Dataset(
-        {'prcp': (('S', 'L', 'M', 'Y', 'X'), data)},
+        {'prcp': (('S', 'L', 'Y', 'X'), data)},
         coords={
             'S': S.astype('datetime64[ns]'),
             'L': L,
-            'M': M,
             'Y': Y,
             'X': x,
             'target_bnds': (('S', 'L', 'nbound'), target_bnds.astype('datetime64[ns]')),
@@ -68,21 +67,31 @@ def month_range(first, final):
     ]
 
 
-def make_forecast_source(datasets_by_url, extensive_in_time=True, pressure_level=None):
+def make_forecast_source(xr_datasets, extensive_in_time=True, pressure_level=None):
+    opendap_datasets = [(f'url{i}', 'pr') for i in range(len(xr_datasets))]
+    def opener(url):
+        match = re.match(r'url(\d+):', url)
+        assert match
+        return xr_datasets[int(match.group(1))]
+
     return OpendapSeasonalForecastSource(
         'test',
-        {'urls': list(datasets_by_url), 'extensive_in_time': extensive_in_time},
+        {'datasets': opendap_datasets, 'extensive_in_time': extensive_in_time},
         pressure_level=pressure_level,
-        opener=datasets_by_url.__getitem__,
+        opener=opener,
     )
 
 
-def make_obs_source(ds, extensive_in_time=True, pressure_level=None):
+def make_obs_source(xr_ds, extensive_in_time=True, pressure_level=None):
+    def opener(url):
+        assert url == 'url0'
+        return xr_ds
+
     return OpendapSeasonalObsSource(
         'test',
-        {'url': 'url', 'extensive_in_time': extensive_in_time},
+        {'dataset': OpendapDataset('url0', 'precipitation'), 'extensive_in_time': extensive_in_time},
         pressure_level=pressure_level,
-        opener={'url': ds}.__getitem__,
+        opener=opener,
     )
 
 
@@ -113,9 +122,9 @@ def make_season_source(kind, month_values, extensive_in_time=True, x=X):
     """
     if kind == 'forecast':
         # January initialization, leads 1-3.
-        lead_values = np.array([np.nan, *month_values])[:, None]
+        lead_values = np.array([np.nan, *month_values])
         source = make_forecast_source(
-            {'url': make_forecast_ds([2000], lead_values, x=x)},
+            [make_forecast_ds([2000], lead_values, x=x)],
             extensive_in_time,
         )
         request = make_forecast_request((2000, 2000), season_length=3)
@@ -184,20 +193,12 @@ def test_download_west_greater_than_east_raises(kind):
 
 # Forecast only
 
-def test_forecast_download_ensemble_mean():
-    source = make_forecast_source({
-        'url': make_forecast_ds([2000, 2001], [1., 3.]),
-    })
-    da = source.download(make_forecast_request((2000, 2001)))
-    np.testing.assert_equal(da.values, 2.)
-
-
 def test_forecast_download_uses_only_season_leads():
     # Each lead's value is a different power of 10, so the sum shows which
     # leads were used.
-    source = make_forecast_source({
-        'url': make_forecast_ds([2000], (10. ** np.arange(6))[:, None], n_leads=6),
-    })
+    source = make_forecast_source([
+        make_forecast_ds([2000], 10. ** np.arange(6), n_leads=6),
+    ])
     da = source.download(
         make_forecast_request((2000, 2000), season_length=2, season_start_lead=2)
     )
@@ -207,10 +208,10 @@ def test_forecast_download_uses_only_season_leads():
 def test_forecast_download_overlapping_urls_prefers_later():
     # Hindcast and forecast both contain the 2002 initialization; the forecast
     # (later url) should win.
-    source = make_forecast_source({
-        'hindcast': make_forecast_ds(range(2000, 2003), [1.]),
-        'forecast': make_forecast_ds(range(2002, 2005), [10.]),
-    })
+    source = make_forecast_source([
+        make_forecast_ds(range(2000, 2003), 1.),
+        make_forecast_ds(range(2002, 2005), 10.),
+    ])
     da = source.download(make_forecast_request((2000, 2004)))
     np.testing.assert_equal(
         da.transpose('T', ...).values[:, 0, 0],
@@ -219,10 +220,10 @@ def test_forecast_download_overlapping_urls_prefers_later():
 
 
 def test_forecast_download_concatenates_urls_in_order():
-    source = make_forecast_source({
-        'hindcast': make_forecast_ds([2000, 2001], [1.]),
-        'forecast': make_forecast_ds([2002, 2003], [10.]),
-    })
+    source = make_forecast_source([
+        make_forecast_ds([2000, 2001], [1.]),
+        make_forecast_ds([2002, 2003], [10.]),
+    ])
     da = source.download(make_forecast_request((2000, 2003)))
     np.testing.assert_equal(
         da['Ti'].values,
@@ -236,9 +237,9 @@ def test_forecast_download_concatenates_urls_in_order():
 
 
 def test_forecast_download_missing_initializations_left_out():
-    source = make_forecast_source({
-        'url': make_forecast_ds([2000, 2001, 2003], [1.]),
-    })
+    source = make_forecast_source([
+        make_forecast_ds([2000, 2001, 2003], [1.]),
+    ])
     da = source.download(make_forecast_request((2000, 2003)))
     np.testing.assert_equal(
         da['Ti'].values,
@@ -247,24 +248,12 @@ def test_forecast_download_missing_initializations_left_out():
     assert not np.isnan(da.values).any()
 
 
-def test_forecast_download_different_ensemble_sizes():
-    source = make_forecast_source({
-        'hindcast': make_forecast_ds([2000, 2001], [1., 3.]),
-        'forecast': make_forecast_ds([2002, 2003], [10., 20., 30.]),
-    })
-    da = source.download(make_forecast_request((2000, 2003)))
-    np.testing.assert_equal(
-        da.transpose('T', ...).values[:, 0, 0],
-        np.array([2., 2., 20., 20.])
-    )
-
-
 def test_forecast_download_selects_pressure_level():
     ds = xr.concat(
         [make_forecast_ds([2000, 2001], [1.]), make_forecast_ds([2000, 2001], [2.])],
         dim='P',
     ).assign_coords(P=[500., 850.])
-    source = make_forecast_source({'url': ds}, pressure_level=850.)
+    source = make_forecast_source([ds], pressure_level=850.)
     da = source.download(make_forecast_request((2000, 2001)))
     assert 'P' not in da.dims
     np.testing.assert_equal(da.values, 2.)
@@ -272,7 +261,7 @@ def test_forecast_download_selects_pressure_level():
 
 def test_forecast_download_pressure_level_ignored_without_p():
     source = make_forecast_source(
-        {'url': make_forecast_ds([2000, 2001], [1.])},
+        [make_forecast_ds([2000, 2001], [1.])],
         pressure_level=850.,
     )
     da = source.download(make_forecast_request((2000, 2001)))
