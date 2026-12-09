@@ -53,7 +53,7 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
 
     def download(self, request: SeasonalForecastRequest) -> xr.DataArray:
         def make_url(dataset: OpendapDataset, request: SeasonalForecastRequest) -> str:
-            expr = f'mean({dataset.var},M)'
+            expr = f'season_mean(mean({dataset.var},M),{request.season_length})'
             url = f'{dataset.url}:{expr}'
             return url
 
@@ -70,12 +70,7 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
             # Indexing the DAP backend with an empty array returns data of the
             # wrong shape, so select nothing with an empty slice instead.
             S_indexer = np.nonzero(in_range)[0] if in_range.any() else slice(0, 0)
-            ds = ds.isel(S=S_indexer).sel(
-                L=slice(
-                    request.season_start_lead,
-                    request.season_start_lead + request.season_length - 1
-                ),
-            )
+            ds = ds.isel(S=S_indexer).sel(L=request.season_start_lead)
             return ds
 
         subsets = [subset_temporal(ds) for ds in dss]
@@ -117,8 +112,6 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
             if var.size == 0:
                 raise ValueError("Empty result")
 
-        ds = self.seasonal_value(ds, self.extensive_in_time)
-
         # Workaround for netcdf-c bug
         # https://github.com/Unidata/netcdf-c/issues/1074
         # netcdf4 makes one opendap request for each season; a season that's
@@ -130,38 +123,6 @@ class OpendapSeasonalForecastSource(SeasonalForecastSource):
         da = self.sigrid_to_pycpt(ds)
 
         return da
-
-    @staticmethod
-    def seasonal_value(ds: xr.Dataset, extensive_in_time: bool) -> xr.Dataset:
-        """Seasonal total (for extensive) or mean (intensive) of monthly values.
-        For the mean, monthly values are weighted by the number of days in the
-        month.
-        """
-        # TODO is it better to rely on target_bnds or to reconstruct it?
-        month_length = (
-            ds['target_bnds'].isel(nbound=1) -
-            ds['target_bnds'].isel(nbound=0)
-        ).astype(int) // (24 * 60 * 60 * 1e-9)  # nanoseconds to days to avoid loss of precision
-        season_start = ds['target_bnds'].isel(L=0, nbound=0)
-        season_end = ds['target_bnds'].isel(L=-1, nbound=1)
-        season_bnds = (
-            xr.concat([season_start, season_end], dim='nbound')
-            .transpose('S', 'nbound')
-        )
-        with xr.set_options(keep_attrs=True):
-            if extensive_in_time:
-                ds = ds.sum('L', skipna=False)
-            else:
-                # Weighted average over the season, giving more weight to longer
-                # months
-                ds = (ds * month_length).sum('L', skipna=False) / month_length.sum('L')
-
-        ds = ds.assign_coords(
-            target=('S', season_start.values),
-            target_bnds=(('S', 'nbound'), season_bnds.values)
-        )
-        return ds
-
 
     @staticmethod
     def sigrid_to_pycpt(ds: xr.Dataset) -> xr.DataArray:
@@ -516,8 +477,8 @@ def has_zero_season(ds):
 
 
 # Catalog TODO move to its own file
-#SIGRID_PREFIX = 'http://localhost:8081'
-SIGRID_PREFIX = 'https://forecast.ccsr.columbia.edu/data'
+SIGRID_PREFIX = 'http://localhost:8081'
+#SIGRID_PREFIX = 'https://forecast.ccsr.columbia.edu/data'
 nmme_url = f'{SIGRID_PREFIX}/NMME'
 c3s_url = f'{SIGRID_PREFIX}/C3S'
 

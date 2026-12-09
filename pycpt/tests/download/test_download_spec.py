@@ -71,7 +71,8 @@ def temporal_case(source, params, expected):
         expected = {k: v for k, v in expected.items() if k != 'S'}
     else:
         request = SeasonalForecastRequest(**params)
-    validate(source.download(request), expected)
+    result = source.download(request)
+    validate(result, expected)
 
 @pytest.mark.parametrize(
     'source',
